@@ -278,7 +278,8 @@ export function createDemoBackend() {
       // not just painted.
       state.assignments = state.assignments.filter(row => row.recipeId !== id);
       emit(["removed_recipes", "meal_assignments"]);
-      return true;
+      // Same answer as the cloud backend: the marker is in, and the week is clear.
+      return { marked: true, meals: true };
     },
 
     async restoreRecipe(id) {
