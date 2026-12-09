@@ -214,6 +214,9 @@ and names, the variant chosen for each day (as the matching day menu), “eaten�
 and notes matched by dish name.</li>
 <li>Not carried over: custom swapped meals from the old app; those days show the menu dish.</li>
 <li>Re-running the file is safe and changes nothing that is already there.</li>
+<li>Re-run it after <strong>every</strong> app update that mentions the database — each release may add a
+table or a column. The app tells you when it needs one: a <strong>🧱 Finish the upgrade</strong> banner
+above the tabs, or a save that says the database is missing an update.</li>
 </ul>
 <hr>
 <h2>Phase 3 — Get the two values the website needs (3 min)</h2>
@@ -863,6 +866,11 @@ SQL by hand — and it only does something when <code>main</code> contains a <co
 <td><strong>“This project has no products table yet”</strong></td>
 <td>the newer upgrade SQL has not been run</td>
 <td>paste <code>upgrade-existing-project.sql</code> again (Phase 2), then reload</td>
+</tr>
+<tr>
+<td><strong>“This change cannot be saved yet: the database is missing an update ({table})”</strong></td>
+<td>the project is one paste behind — a table or a column this feature needs is not there. Reads still work, which is why the kitchen opens; the write is the first thing to notice</td>
+<td>paste <code>upgrade-existing-project.sql</code> again (Phase 2), then retry. A <strong>🧱 Finish the upgrade</strong> banner appears above the tabs at the same time; it goes away by itself once the paste has run and the page is reloaded</td>
 </tr>
 <tr>
 <td>Can’t scroll a recipe to the bottom, or the plan moves behind it</td>

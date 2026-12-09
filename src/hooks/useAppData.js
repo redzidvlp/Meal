@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isDemo, isCloudConfigured, backendMode, backendHost } from "../lib/api.js";
-import { projectHost } from "../lib/errors.js";
+import { projectHost, describeLoadError } from "../lib/errors.js";
 import { buildPlan } from "../engine/plan.js";
 import { buildShoppingList } from "../engine/shopping.js";
 import { lowItems } from "../engine/pantry.js";
@@ -16,13 +16,26 @@ import {
   applyResetWeek as optimisticReset,
 } from "../lib/optimistic.js";
 import { PRESET_MENUS } from "../data/presets.js";
-import { mondayISO } from "../lib/format.js";
+import { mondayISO, interpolate } from "../lib/format.js";
 import { requestRecipeIdea } from "../lib/ideas.js";
 import { productFact } from "../lib/products.js";
 import { registerProductFacts } from "../data/ingredientFacts.js";
 
 // A load that never settles is worse than a failed one: the spinner turns
 // forever on a bad mobile connection. Every network read gets a deadline.
+/**
+ * Which relation a PostgREST error is about. Writes carry no table name in the
+ * error object itself, only in the prose: "Could not find the table
+ * 'public.removed_recipes' in the schema cache".
+ */
+function guessTable(message) {
+  const text = String(message || "");
+  const hit = text.match(/(?:table|relation)\s+'?\^?\[?[\w.]*?\.?([a-z_]+)'?/i)
+    || text.match(/column\s+[\w.]*?\.?([a-z_]+)\.[a-z_]+\s+does not exist/i)
+    || text.match(/public\.([a-z_]+)/i);
+  return hit ? hit[1] : null;
+}
+
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -385,13 +398,37 @@ export function useAppData(t = {}) {
   const sectionHidden = useCallback((day, slot) => !!hiddenMap[`${day}:${slot}`], [hiddenMap]);
 
   // ── Actions ───────────────────────────────────────────────────────────────
+  /**
+   * A failed write says what failed.
+   *
+   * The connection is the one thing this app can honestly blame by default, so
+   * that is where it used to stop — which made an outdated project, a missing
+   * column or a blocked row all look like bad Wi-Fi. `describeLoadError` already
+   * knows how to tell those apart for reads; the same classifier is used here,
+   * and a schema problem also raises the "finish the upgrade" banner so the fix
+   * is on the screen rather than in a support thread.
+   */
   const describeFailure = useCallback(error => {
     console.error(error);
     const message = error?.message?.toLowerCase() || "";
+    const info = describeLoadError(error);
     if (message.includes("invalid_code")) notify(t.invalidCode || "That invite code was not found.", "error");
     else if (message.includes("person_taken")) notify(t.personTaken || "That person slot is already taken.", "error");
     else if (message.includes("already_linked")) notify(t.alreadyLinked || "This account is already linked to a kitchen.", "error");
-    else notify(error?.userMessage || t.savingFailed || "Could not save. Check your connection and try again.", "error");
+    else if (info.kind === "missing_schema") {
+      // The table (or a column) this write needs is not in the project yet.
+      const table = info.table || guessTable(info.message) || "this table";
+      setDataIssues(previous => (
+        previous.some(issue => issue.table === table && issue.kind === "missing_schema")
+          ? previous
+          : [...previous, { kind: "missing_schema", table, message: info.message, status: info.status, technical: info.technical }]
+      ));
+      notify(error?.userMessage || interpolate(t.saveNeedsUpgrade || "This part cannot be saved yet: the database is missing an update. Re-run the Phase 2 paste, then try again.", { table }), "error");
+    } else if (info.kind === "permission") {
+      notify(error?.userMessage || t.saveNotAllowed || "The kitchen did not allow this change. Sign in again, then retry.", "error");
+    } else if (info.kind === "config") {
+      notify(error?.userMessage || t.saveConfigBroken || "The site and the database disagree about the key. Check the two GitHub secrets.", "error");
+    } else notify(error?.userMessage || t.savingFailed || "Could not save. Check your connection and try again.", "error");
   }, [notify, t]);
 
   /**
@@ -722,13 +759,21 @@ export function useAppData(t = {}) {
         notes: state.notes.filter(row => row.recipeId !== id),
       }),
       async () => {
-        await api.removeRecipe(id, library ? null : marker.snapshot || null);
+        const result = await api.removeRecipe(id, library ? null : marker.snapshot || null);
         // The shared row stays; only an own row is really deleted. The marker
         // (with the full snapshot) is written first, so even a failure halfway
         // leaves the dish restorable.
         if (!library) await api.deleteRecipe(id);
+        // When the marker saved but the week could not be cleared, the dish did
+        // leave the pool — say that, and where the leftovers are, instead of the
+        // old blanket "could not save" that made a working removal look broken.
+        if (result && result.meals === false) {
+          notify(t.recipeRemovedLeftPlanned || "Removed from your pool, but the planned meals could not be cleared. They will disappear on the next try.", "error");
+          return result;
+        }
+        notify(library ? (t.recipeHidden || "Removed from your pool") : (t.recipeDeleted || "Recipe deleted"));
+        return result;
       },
-      { successMessage: library ? (t.recipeHidden || "Removed from your pool") : (t.recipeDeleted || "Recipe deleted") },
     );
   }, [mutate, t.recipeHidden, t.recipeDeleted]);
 

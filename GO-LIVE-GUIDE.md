@@ -120,6 +120,9 @@ What the result tells you:
   and notes matched by dish name.
 - Not carried over: custom swapped meals from the old app; those days show the menu dish.
 - Re-running the file is safe and changes nothing that is already there.
+- Re-run it after **every** app update that mentions the database — each release may add a
+  table or a column. The app tells you when it needs one: a **🧱 Finish the upgrade** banner
+  above the tabs, or a save that says the database is missing an update.
 
 ---
 
@@ -727,6 +730,7 @@ The app names the failure instead of saying “refresh to retry”. Match the ti
 | **No answer from Supabase** | Wi-Fi, VPN, ad-blocker, or the project URL is wrong | Try mobile data; re-check 4a |
 | **The database said no** | Row-level security blocked the account | Confirm the account joined a kitchen; re-run `schema.sql` |
 | **“This project has no products table yet”** | the newer upgrade SQL has not been run | paste `upgrade-existing-project.sql` again (Phase 2), then reload |
+| **“This change cannot be saved yet: the database is missing an update ({table})”** | the project is one paste behind — a table or a column this feature needs is not there. Reads still work, which is why the kitchen opens; the write is the first thing to notice | paste `upgrade-existing-project.sql` again (Phase 2), then retry. A **🧱 Finish the upgrade** banner appears above the tabs at the same time; it goes away by itself once the paste has run and the page is reloaded |
 | Can’t scroll a recipe to the bottom, or the plan moves behind it | fixed in this release — reopen the app so the new build is used | close the app fully and reopen; if it persists, the phone is on an older build |
 | Yellow **Local demo** banner after going live | the deploy built without the Supabase secrets (check the **Check the Supabase configuration** step) | Do 4a, then 4c again |
 | Your phone shows demo data but the site works on a laptop | the installed app kept an older demo build in its cache | close the app fully and reopen it; if the yellow banner stays, remove the home-screen icon and add it again |

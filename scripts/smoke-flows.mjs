@@ -405,6 +405,9 @@ await click(document.querySelector(".sheet .close-btn"), 400);
 assert(!document.querySelector(".sheet"), "the picker really closed");
 
 await nav("Recipes");
+// Remember where the dish is planned, so the repair step below knows which day
+// to look at instead of assuming the plan screen is showing it.
+const savedPlacement = state().assignments.find(row => row.recipeId === saved.id) || null;
 const deleteRow = document.querySelector(`[data-recipe-row="${saved.id}"]`);
 await click(deleteRow.querySelector(".recipe-row-delete"), 350);
 assert(text().includes("Delete this recipe?"), "deleting asks first");
@@ -423,26 +426,25 @@ await click(document.querySelector(".sheet .close-btn"), 400);
 assert(!document.querySelector(".sheet"), "the picker closed again after checking the pool");
 console.log("RECIPE BOOK: 🗑 asked → recipe left the book, the week and the picker");
 
-// The deleted recipe had been dropped onto today's breakfast, and its slot is
-// empty now — that is the point. Put a meal back so the rest of the suite finds
-// a full day, exactly as a person would.
+// The deleted recipe was dropped onto a day of the week, and its slot is empty
+// now — that is the point. Put a meal back so the rest of the suite finds a full
+// day, exactly as a person would: open that day, tap the same slot.
+assert(savedPlacement, "the deleted recipe was planned somewhere the suite can find");
 await nav("Plan");
-const activeDayDrop = document.querySelector("[data-drop-slot]");
-assert(activeDayDrop, "the day on screen is open");
-const activeDayIndex = todayIndex();
-const daySlots = ["breakfast", "lunch", "snack", "dinner"];
-const emptiedSlotName = daySlots.find(slot => {
-  const onPlan = state().assignments.some(row => Number(row.day) === activeDayIndex && row.slot === slot);
-  return !onPlan && document.querySelector(`[data-drop-slot='${slot}']`);
-});
-assert(emptiedSlotName, "the recipe left a gap on the day on screen");
-const emptiedSlot = document.querySelector(`[data-drop-slot='${emptiedSlotName}'] .empty-slot`);
-assert(emptiedSlot, "that gap is drawn as an empty slot");
+const dayChips = [...document.querySelectorAll(".day-strip .day-btn")];
+const placementChip = dayChips[Number(savedPlacement.day)];
+assert(placementChip, `the day strip offers day ${savedPlacement.day}`);
+await click(placementChip, 350);
+const emptiedSlot = document.querySelector(`[data-drop-slot='${savedPlacement.slot}'] .empty-slot`);
+assert(emptiedSlot, "deleting the recipe emptied the slot it was planned in");
 await click(emptiedSlot, 350);
 const firstOpen = [...document.querySelectorAll(".recipe-option")].find(option => !option.disabled);
 assert(firstOpen, "the picker opens for the emptied slot");
 await click(firstOpen, 700);
-assert(state().assignments.some(row => Number(row.day) === activeDayIndex && row.slot === emptiedSlotName), "the slot is filled again for the rest of the run");
+assert(
+  state().assignments.some(row => Number(row.day) === Number(savedPlacement.day) && row.slot === savedPlacement.slot),
+  "the slot is filled again for the rest of the run",
+);
 
 // 5e. A bored-of-it library dish: hide it, prove it left the pool and that a
 // day menu no longer hands it back, then put it back.

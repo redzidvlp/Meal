@@ -1765,3 +1765,76 @@ test("awkward quantities in a pasted recipe still become numbers", () => {
   assert.equal(juice.unit, "ml");
   assert.equal(juice.key, "lemon-juice");
 });
+
+// ── A failed write says what failed ────────────────────────────────────────
+test("an outdated database is not reported as a bad connection", () => {
+  // PostgREST says "column does not exist" with 42703 / PGRST204. That is a
+  // project one paste behind, not Wi-Fi — the two used to look identical.
+  const column = describeLoadError({
+    code: "42703",
+    message: 'column removed_recipes.snapshot does not exist',
+  });
+  assert.equal(column.kind, "missing_schema");
+
+  const cache = describeLoadError({
+    code: "PGRST204",
+    message: "Could not find the 'snapshot' column of 'removed_recipes' in the schema cache",
+  });
+  assert.equal(cache.kind, "missing_schema");
+
+  const table = describeLoadError({
+    code: "42P01",
+    message: 'relation "public.removed_recipes" does not exist',
+  });
+  assert.equal(table.kind, "missing_schema");
+
+  // The genuine connection failure still reads as one.
+  assert.equal(describeLoadError(new TypeError("Failed to fetch")).kind, "network");
+});
+
+test("removing a dish on a project one paste behind still removes it", async () => {
+  const calls = [];
+  // A client that behaves like a project whose removed_recipes predates the
+  // snapshot column: the first upsert is rejected, exactly as PostgREST does.
+  const client = {
+    from(table) {
+      const query = {
+        _op: "select",
+        _payload: null,
+        select() { return query; },
+        eq() { return query; },
+        delete() { query._op = "delete"; return query; },
+        upsert(payload) {
+          query._op = "upsert";
+          query._payload = payload;
+          calls.push({ table, op: "upsert", payload });
+          const cols = Object.keys(payload);
+          return Promise.resolve(cols.includes("snapshot")
+            ? { error: { code: "PGRST204", message: "Could not find the 'snapshot' column of 'removed_recipes' in the schema cache" } }
+            : { error: null });
+        },
+        then(resolve) {
+          calls.push({ table, op: query._op });
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        },
+      };
+      return query;
+    },
+  };
+  const backend = createSupabaseBackend(client);
+  backend.setContext({ userId: "u1", householdId: "h1" });
+
+  const result = await backend.removeRecipe("greek-salad", { name: { en: "Greek salad" } });
+  assert.deepEqual(result, { marked: true, meals: true }, "the removal succeeds and reports both steps");
+
+  const upserts = calls.filter(call => call.op === "upsert" && call.table === "removed_recipes");
+  assert.equal(upserts.length, 2, "it retries once without the column it cannot write");
+  assert.ok("snapshot" in upserts[0].payload, "the first attempt keeps the snapshot");
+  assert.ok(!("snapshot" in upserts[1].payload), "the retry drops only that column");
+
+  // The marker is written before the week is emptied: a failure would otherwise
+  // leave the plan cleared with nothing remembering the dish.
+  const markerAt = calls.findIndex(call => call.op === "upsert" && call.table === "removed_recipes");
+  const mealsAt = calls.findIndex(call => call.op === "delete" && call.table === "meal_assignments");
+  assert.ok(markerAt >= 0 && mealsAt > markerAt, "the marker is saved first, the planned meals after");
+});

@@ -104,6 +104,36 @@ const recipeRow = (recipe, userId) => ({
   created_by: userId,
 });
 
+/**
+ * A write that needs a column this project does not have yet (PGRST204 /
+ * 42703). Distinct from "the table is missing": the kitchen works, one newer
+ * field cannot be saved.
+ */
+function missingColumn(error, column) {
+  if (!error) return false;
+  const code = String(error.code || "");
+  const text = String(error.message || "") + " " + String(error.details || "");
+  if (code === "42703" || code === "PGRST204") {
+    return !column || text.toLowerCase().includes(String(column).toLowerCase()) || code === "PGRST204";
+  }
+  return new RegExp(`column .*${column}.* does not exist`, "i").test(text);
+}
+
+/**
+ * Empties the meals a removed dish was planned for. Reported, never thrown: the
+ * removal itself has already been saved, and a partner's phone may have
+ * re-planned the dish in the meantime without that being a failure.
+ */
+async function clearPlannedMeals(client, householdId, recipeId) {
+  try {
+    const { error } = await client.from("meal_assignments").delete()
+      .eq("household_id", householdId).eq("recipe_id", recipeId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
 function raise(error) {
   if (error) throw error;
 }
@@ -384,25 +414,44 @@ export function createSupabaseBackend(client) {
      * Take a dish out of this household's pool. `snapshot` is set only when the
      * recipe is the household's own and is about to be deleted for real, so the
      * dish can be rebuilt by "put back".
+     *
+     * Order matters. The marker is written first, and only once it exists are
+     * the planned meals removed. The other way round, a failed marker left the
+     * week already emptied with nothing remembering the dish — a confirm dialog
+     * whose promise had come true without its result.
+     *
+     * Returns `{ marked, meals }`, where `meals` says whether the planned meals
+     * could be cleared, so the caller can tell the person exactly what happened
+     * rather than reporting a blanket failure.
      */
     async removeRecipe(id, snapshot = null) {
       const recipeId = String(id || "").slice(0, 80);
-      // The meals this dish was planned for go too: the confirm dialog promised
-      // the week would lose them, and an unticked box must not come back on the
-      // next read. (A restore does not re-plan them — it only offers the dish.)
-      const { error: planError } = await client.from("meal_assignments").delete()
-        .eq("household_id", ctx.householdId).eq("recipe_id", recipeId);
-      raise(planError);
       const row = {
         household_id: ctx.householdId,
         recipe_id: recipeId,
         removed_at: new Date().toISOString(),
         snapshot: snapshot || null,
       };
-      const { error } = await client.from("removed_recipes")
+      let { error } = await client.from("removed_recipes")
         .upsert(row, { onConflict: "household_id,recipe_id" });
+
+      // A project upgraded from the release before snapshots has the table but
+      // not the column. Losing the whole removal over a memory only "put back"
+      // needs would be the wrong trade: hide the dish now, forget how to rebuild
+      // it. The next Phase 2 paste adds the column, and until then the header
+      // banner says the upgrade is unfinished.
+      if (error && missingColumn(error, "snapshot")) {
+        const { snapshot: _dropped, ...withoutSnapshot } = row;
+        ({ error } = await client.from("removed_recipes")
+          .upsert(withoutSnapshot, { onConflict: "household_id,recipe_id" }));
+        if (!error) return { marked: true, meals: await clearPlannedMeals(client, ctx.householdId, recipeId) };
+      }
       raise(error);
-      return true;
+
+      // The meals this dish was planned for go too: the confirm dialog promised
+      // the week would lose them, and an unticked box must not come back on the
+      // next read. (A restore does not re-plan them — it only offers the dish.)
+      return { marked: true, meals: await clearPlannedMeals(client, ctx.householdId, recipeId) };
     },
 
     async restoreRecipe(id) {

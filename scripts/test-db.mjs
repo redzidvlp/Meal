@@ -302,6 +302,47 @@ await scenario("spoons in a recipe are converted when the pantry is used", async
   await db.close();
 });
 
+await scenario("a project one paste behind: the removal still works, and the paste repairs it", async () => {
+  const db = await freshDatabase();
+  await db.exec(readSql("schema.sql"));
+  await db.exec(readSql("seed.sql"));
+  await db.exec(`
+    create or replace function auth.uid() returns uuid language sql stable as $$ select '${REGITA}'::uuid $$;
+    insert into auth.users (id, email) values ('${REGITA}', 'regita@example.com');
+    insert into public.households (id, name, invite_code) values ('${HOUSEHOLD}', 'Mūsų virtuvė', 'TEST01');
+    insert into public.profiles (id, household_id, person_key, display_name)
+      values ('${REGITA}', '${HOUSEHOLD}', 'R', 'Regita');
+  `);
+
+  // Reproduce a project upgraded before snapshots existed: the table is there,
+  // the column is not. This is what the app's retry has to cope with.
+  await db.exec(`alter table public.removed_recipes drop column snapshot;`);
+
+  let withoutColumn = false;
+  try {
+    await db.exec(`insert into public.removed_recipes (household_id, recipe_id, snapshot)
+      values ('${HOUSEHOLD}', 'greek-salad', '{"name":{"en":"Greek salad"}}'::jsonb);`);
+  } catch {
+    withoutColumn = true;
+  }
+  assert.equal(withoutColumn, true, "writing the snapshot fails on the old table — the reason for the retry");
+
+  // The retry the app performs: the marker without the column it cannot write.
+  await db.exec(`insert into public.removed_recipes (household_id, recipe_id)
+    values ('${HOUSEHOLD}', 'greek-salad');`);
+  assert.equal(await count(db, "removed_recipes"), 1, "the dish is hidden even though the snapshot cannot be stored");
+
+  // And one more Phase 2 paste repairs the table without losing that choice.
+  await db.exec(readSql("upgrade-existing-project.sql"));
+  const kept = await one(db, `select count(*)::int as n from public.removed_recipes where recipe_id = 'greek-salad'`);
+  assert.equal(Number(kept.n), 1, "the paste adds the column and keeps the existing markers");
+  const column = await one(db, `
+    select count(*)::int as n from information_schema.columns
+     where table_schema = 'public' and table_name = 'removed_recipes' and column_name = 'snapshot'`);
+  assert.equal(Number(column.n), 1, "snapshot is back after the paste");
+  await db.close();
+});
+
 await scenario("old project without households, without display names", async () => {
   const db = await freshDatabase();
   await seedOldApp(db, { withHouseholds: false, withNames: false });
